@@ -25,6 +25,24 @@ export const noteAt = (sequence: Key[], note: number, step: number) => {
 	);
 };
 
+// the notes of every row that has any, in the order they're in the sequence
+export const byNote = (sequence: Key[]) => {
+	const rows = new Map<number, Key[]>();
+
+	for (const key of sequence) {
+		const row = rows.get(key.note);
+		if (row) row.push(key);
+		else rows.set(key.note, [key]);
+	}
+
+	return rows;
+};
+
+// If two rows have the very same notes in them. A note that's changed is
+// always a new object, so there's no need to look inside.
+export const sameNotes = (a: Key[], b: Key[]) =>
+	a.length === b.length && a.every((key, i) => key === b[i]);
+
 // the notes, and the one that's picked if one is. `picked` is always one of
 // the notes in `sequence`, the same object.
 export type Roll = { sequence: Key[]; picked: Key | null };

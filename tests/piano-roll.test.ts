@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	byNote,
 	change,
 	noteAt,
 	removePicked,
 	resize,
+	sameNotes,
 	shift,
 	tap,
 } from "../src/utils/piano-roll.ts";
@@ -117,4 +119,30 @@ test("changing a note keeps it picked, removing it drops it", () => {
 	assert.equal(changed.picked, moved);
 
 	assert.deepEqual(removePicked(changed), { sequence: [b], picked: null });
+});
+
+test("the notes are split into rows, in the order they're in", () => {
+	const a = { note: 60, start: 4, end: 6 };
+	const b = { note: 62, start: 0, end: 1 };
+	const c = { note: 60, start: 0, end: 2 };
+
+	const rows = byNote([a, b, c]);
+
+	assert.deepEqual([...rows.keys()], [60, 62]);
+	assert.deepEqual(rows.get(60), [a, c]);
+	assert.deepEqual(rows.get(62), [b]);
+});
+
+test("changing a note only changes the row it's in", () => {
+	const a = { note: 60, start: 4, end: 6 };
+	const b = { note: 62, start: 0, end: 1 };
+	const before = [a, b];
+	const after = change({ sequence: before, picked: a }, a, shift(a, 1, 16));
+
+	const rows = [byNote(before), byNote(after.sequence)];
+
+	assert.equal(sameNotes(rows[0].get(62)!, rows[1].get(62)!), true);
+	assert.equal(sameNotes(rows[0].get(60)!, rows[1].get(60)!), false);
+	assert.equal(sameNotes([a], [a, b]), false);
+	assert.equal(sameNotes([a, b], [b, a]), false);
 });

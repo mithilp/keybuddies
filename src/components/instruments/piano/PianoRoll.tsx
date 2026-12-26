@@ -6,6 +6,10 @@ import { Key } from "@/utils/types";
 import {
 	PointerEvent as ReactPointerEvent,
 	CSSProperties,
+	ReactNode,
+	memo,
+	useCallback,
+	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
@@ -23,11 +27,13 @@ import { cn } from "@/utils/cn";
 import { useEscape } from "@/utils/escape";
 import {
 	Roll,
+	byNote,
 	change,
 	noteAt,
 	pickedIn,
 	removePicked,
 	resize,
+	sameNotes,
 	shift,
 	span,
 	tap,
@@ -57,6 +63,132 @@ const StepLabel = ({ step }: { step: number }) =>
 		</div>
 	);
 
+// every step a note can be on
+const stepsOf = (steps: number) => Array.from({ length: steps }, (_, i) => i);
+
+// The step numbers stay on top while the rows scroll under them. They're on
+// the popover layer, so a note's buttons in a later row still go over them.
+const StepNumbers = memo(function StepNumbers({ steps }: { steps: number }) {
+	return (
+		<div className="flex w-max sticky top-0 z-popover border-b-hair border-ink">
+			<div className="bg-surface sticky left-0 z-sticky w-[--cell] h-12 grid place-items-center border-r-hair border-ink">
+				Note
+			</div>
+			{stepsOf(steps).map((step) => (
+				<div
+					key={step}
+					className="bg-surface w-[--cell] h-12 grid place-items-center border-r-hair border-ink"
+				>
+					<StepLabel step={step} />
+				</div>
+			))}
+		</div>
+	);
+});
+
+type RowProps = {
+	row: (typeof MIDI)[number];
+	// only the notes in this row
+	notes: Key[];
+	// the picked note, when it's in this row
+	picked: Key | null;
+	steps: number;
+	onTap: (note: number, step: number, remove: boolean) => void;
+	onRemove: () => void;
+	// what goes over the picked note
+	children: ReactNode;
+};
+
+// One row of the grid. There can be thousands of steps on screen, so a row is
+// only drawn again when something in it changed. `onTap` and `onRemove` have
+// to stay the same function for that.
+const Row = memo(
+	function Row({
+		row,
+		notes,
+		picked,
+		steps,
+		onTap,
+		onRemove,
+		children,
+	}: RowProps) {
+		return (
+			<div className="relative flex w-max border-b-hair border-ink">
+				<div
+					className={cn(
+						"bg-surface sticky grid place-items-center left-0 z-sticky border-r-hair border-ink",
+						cell
+					)}
+				>
+					{row.label}
+				</div>
+
+				{stepsOf(steps).map((step) => {
+					const key = noteAt(notes, row.value, step);
+
+					if (!key) {
+						return (
+							<button
+								key={step}
+								aria-label={`Add ${row.label} at step ${step + 1}`}
+								onClick={() => onTap(row.value, step, false)}
+								className={cn(
+									"bg-paper hover:bg-surface border-r-hair border-ink",
+									cell
+								)}
+							></button>
+						);
+					}
+
+					const last = Math.max(key.end, key.start + 1) === step + 1;
+
+					return (
+						<div
+							key={step}
+							// a note is one ink bar, with a light line where it ends so
+							// two notes next to each other stay two
+							className={cn(
+								"relative border-r-hair",
+								cell,
+								selected,
+								last ? "border-paper" : "border-ink"
+							)}
+						>
+							<Tip label="Click to pick it. Alt click deletes it.">
+								<button
+									aria-label={`${row.label} at step ${key.start + 1}`}
+									aria-pressed={key === picked}
+									className="block w-full h-full aria-pressed:bg-ink"
+									onClick={(event) => onTap(row.value, step, event.altKey)}
+									onKeyDown={(event) => {
+										if (
+											key === picked &&
+											(event.key === "Delete" || event.key === "Backspace")
+										) {
+											event.preventDefault();
+											onRemove();
+										}
+									}}
+								></button>
+							</Tip>
+						</div>
+					);
+				})}
+
+				{children}
+			</div>
+		);
+	},
+	({ notes: before, ...prev }, { notes: after, ...next }) =>
+		sameNotes(before, after) &&
+		(Object.keys(next) as (keyof typeof next)[]).every((name) =>
+			Object.is(prev[name], next[name])
+		)
+);
+
+// a row with nothing in it
+const NONE: Key[] = [];
+
 // The grid a piano recording is drawn on. One row per note between
 // `firstNote` and `lastNote`, one column per step, `steps` of them.
 // Recording a new sound and editing a saved one both use this.
@@ -82,8 +214,6 @@ const PianoRoll = ({
 	bpm: number;
 	steps: number;
 }) => {
-	const columns = Array.from({ length: steps }, (_, step) => step);
-
 	const [chosen, setChosen] = useState<Key | null>(null);
 	const picked = pickedIn(sequence, chosen);
 
@@ -95,7 +225,7 @@ const PianoRoll = ({
 		setChosen(next.picked);
 	};
 
-	const onTap = (note: number, step: number, remove: boolean) => {
+	const tapStep = (note: number, step: number, remove: boolean) => {
 		const next = tap({ sequence, picked }, note, step, remove);
 
 		if (next.added) {
@@ -106,6 +236,24 @@ const PianoRoll = ({
 
 		apply(next);
 	};
+
+	const remove = () => apply(removePicked({ sequence, picked }));
+
+	// The rows are given functions that never change, so they don't have to be
+	// drawn again for them. These always do what the last drawn version does.
+	const latest = useRef({ tapStep, remove });
+
+	useLayoutEffect(() => {
+		latest.current = { tapStep, remove };
+	});
+
+	const onTap = useCallback(
+		(note: number, step: number, remove: boolean) =>
+			latest.current.tapStep(note, step, remove),
+		[]
+	);
+
+	const onRemove = useCallback(() => latest.current.remove(), []);
 
 	const replace = (next: Key) => {
 		if (picked) apply(change({ sequence, picked }, picked, next));
@@ -168,98 +316,29 @@ const PianoRoll = ({
 		}
 	};
 
+	const notes = byNote(sequence);
+
 	const rows = MIDI.filter(
 		(key) => key.value >= firstNote && key.value <= lastNote
 	);
 
 	return (
 		<div className="overflow-scroll overscroll-contain relative h-80 bg-paper text-sm border-control border-ink rounded [--cell:2.5rem] pointer-coarse:[--cell:2.75rem]">
-			{/* The step numbers stay on top while the rows scroll under them.
-			    They're on the popover layer, so a note's buttons in a later row
-			    still go over them. */}
-			<div className="flex w-max sticky top-0 z-popover border-b-hair border-ink">
-				<div className="bg-surface sticky left-0 z-sticky w-[--cell] h-12 grid place-items-center border-r-hair border-ink">
-					Note
-				</div>
-				{columns.map((step) => (
-					<div
-						key={step}
-						className="bg-surface w-[--cell] h-12 grid place-items-center border-r-hair border-ink"
-					>
-						<StepLabel step={step} />
-					</div>
-				))}
-			</div>
+			<StepNumbers steps={steps} />
 
 			{rows.map((row, rowIndex) => {
 				const here = picked?.note === row.value ? picked : null;
 
 				return (
-					<div
+					<Row
 						key={row.value}
-						className="relative flex w-max border-b-hair border-ink"
+						row={row}
+						notes={notes.get(row.value) ?? NONE}
+						picked={here}
+						steps={steps}
+						onTap={onTap}
+						onRemove={onRemove}
 					>
-						<div
-							className={cn(
-								"bg-surface sticky grid place-items-center left-0 z-sticky border-r-hair border-ink",
-								cell
-							)}
-						>
-							{row.label}
-						</div>
-
-						{columns.map((step) => {
-							const key = noteAt(sequence, row.value, step);
-
-							if (!key) {
-								return (
-									<button
-										key={step}
-										aria-label={`Add ${row.label} at step ${step + 1}`}
-										onClick={() => onTap(row.value, step, false)}
-										className={cn(
-											"bg-paper hover:bg-surface border-r-hair border-ink",
-											cell
-										)}
-									></button>
-								);
-							}
-
-							const last = Math.max(key.end, key.start + 1) === step + 1;
-
-							return (
-								<div
-									key={step}
-									// a note is one ink bar, with a light line where it ends so
-									// two notes next to each other stay two
-									className={cn(
-										"relative border-r-hair",
-										cell,
-										selected,
-										last ? "border-paper" : "border-ink"
-									)}
-								>
-									<Tip label="Click to pick it. Alt click deletes it.">
-										<button
-											aria-label={`${row.label} at step ${key.start + 1}`}
-											aria-pressed={key === picked}
-											className="block w-full h-full aria-pressed:bg-ink"
-											onClick={(event) => onTap(row.value, step, event.altKey)}
-											onKeyDown={(event) => {
-												if (
-													key === picked &&
-													(event.key === "Delete" || event.key === "Backspace")
-												) {
-													event.preventDefault();
-													apply(removePicked({ sequence, picked }));
-												}
-											}}
-										></button>
-									</Tip>
-								</div>
-							);
-						})}
-
 						{here && (
 							<>
 								{/* The frame on the picked note. Dragging it moves the
@@ -336,7 +415,9 @@ const PianoRoll = ({
 											className={stepButton}
 											disabled={Math.min(steps, here.end) - here.start <= 1}
 											onClick={() =>
-												replace(resize(here, Math.min(steps, here.end) - 1, steps))
+												replace(
+													resize(here, Math.min(steps, here.end) - 1, steps)
+												)
 											}
 										>
 											-<sup>1</sup>&frasl;<sub>8</sub>
@@ -355,7 +436,7 @@ const PianoRoll = ({
 									<IconButton
 										label="Delete note"
 										icon={DeleteIcon}
-										onClick={() => apply(removePicked({ sequence, picked: here }))}
+										onClick={remove}
 									/>
 									<IconButton
 										label="Done"
@@ -365,7 +446,7 @@ const PianoRoll = ({
 								</Popover>
 							</>
 						)}
-					</div>
+					</Row>
 				);
 			})}
 		</div>
