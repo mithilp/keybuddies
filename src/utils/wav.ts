@@ -10,6 +10,70 @@ const text = (view: DataView, at: number, value: string) => {
 	}
 };
 
+// how many frames are added up at a time. small enough that a block stays in
+// the fastest part of the memory while every track is added to it.
+const BLOCK = 1024;
+
+// adds a block of one channel to the mix. a track that's shorter than the
+// song is silent past its end.
+const add = (
+	mix: Float64Array,
+	from: Float32Array,
+	start: number,
+	count: number
+) => {
+	const end = Math.min(count, from.length - start);
+	for (let i = 0; i < end; i++) mix[i] += from[start + i];
+};
+
+// two tracks in one go is quicker than one after the other. both have to
+// fill the block.
+const addTwo = (
+	mix: Float64Array,
+	a: Float32Array,
+	b: Float32Array,
+	start: number,
+	count: number
+) => {
+	for (let i = 0; i < count; i++) {
+		mix[i] = mix[i] + a[start + i] + b[start + i];
+	}
+};
+
+// the loudest sample of a block, or `peak` if that's louder
+const loudest = (mix: Float64Array, count: number, peak: number) => {
+	for (let i = 0; i < count; i++) {
+		const value = mix[i];
+		const size = value < 0 ? -value : value;
+		if (size > peak) peak = size;
+	}
+	return peak;
+};
+
+// Writes a block of one channel as 16 bit samples, every other one from `at`
+// on. The `| 0` rounds the same way Math.round does and is a lot faster. It
+// only cuts off what's after the point, so a negative sample is moved above
+// zero first (32768, and the half for rounding) and back down after.
+const write = (
+	out: Int16Array,
+	at: number,
+	mix: Float64Array,
+	count: number,
+	gain: number
+) => {
+	for (let i = 0, to = at; i < count; i++, to += 2) {
+		const value = mix[i] * gain;
+		out[to] =
+			value < 0
+				? value < -1
+					? -0x8000
+					: ((value * 0x8000 + 32768.5) | 0) - 0x8000
+				: value > 1
+					? 0x7fff
+					: (value * 0x7fff + 0.5) | 0;
+	}
+};
+
 // Adds tracks up and writes them straight into a 16 bit stereo WAV file.
 // Every track is its left and right channel, `frames` samples long.
 //
@@ -18,26 +82,16 @@ const text = (view: DataView, at: number, value: string) => {
 // is over the ceiling the whole mix is turned down until it fits. A mix that
 // already fits is left as it is.
 //
-// The sum is never kept anywhere. It's added up once to find the loudest
-// sample and again while it's written, so a long song is only ever in memory
-// as its tracks and the file.
+// The page can't do anything else while this runs, so it's built for speed.
+// It goes a block at a time and writes while it looks for the loudest
+// sample. Only a mix that turns out too loud is gone over again. The sum is
+// never kept past its block, so a long song is only ever in memory as its
+// tracks and the file.
 export const encodeWav = (
 	tracks: ReadonlyArray<readonly [Float32Array, Float32Array]>,
 	frames: number,
 	sampleRate: number
 ) => {
-	const sample = (channel: 0 | 1, i: number) => {
-		let sum = 0;
-		for (const track of tracks) sum += track[channel][i] ?? 0;
-		return sum;
-	};
-
-	let peak = 0;
-	for (let i = 0; i < frames; i++) {
-		peak = Math.max(peak, Math.abs(sample(0, i)), Math.abs(sample(1, i)));
-	}
-	const gain = peak > CEILING ? CEILING / peak : 1;
-
 	const channels = 2;
 	const bytes = frames * channels * 2;
 	const file = new ArrayBuffer(HEADER + bytes);
@@ -58,18 +112,48 @@ export const encodeWav = (
 	text(view, 36, "data");
 	view.setUint32(40, bytes, true);
 
-	let at = HEADER;
-	for (let i = 0; i < frames; i++) {
-		for (const channel of [0, 1] as const) {
-			const value = Math.max(-1, Math.min(1, sample(channel, i) * gain));
-			view.setInt16(
-				at,
-				Math.round(value < 0 ? value * 0x8000 : value * 0x7fff),
-				true
-			);
-			at += 2;
+	// the samples are little endian in the file, and so is everything a browser
+	// runs on
+	const out = new Int16Array(file, HEADER);
+	const mix = new Float64Array(BLOCK);
+
+	// Goes over the whole song once and gives back its loudest sample. That's
+	// only looked for the first time.
+	const mixDown = (gain: number, look: boolean) => {
+		let peak = 0;
+
+		for (let start = 0; start < frames; start += BLOCK) {
+			const count = Math.min(BLOCK, frames - start);
+
+			for (let channel = 0; channel < channels; channel++) {
+				mix.fill(0);
+
+				for (let t = 0; t < tracks.length; t++) {
+					const a = tracks[t][channel];
+					const b = t + 1 < tracks.length ? tracks[t + 1][channel] : null;
+
+					if (b && a.length >= start + count && b.length >= start + count) {
+						addTwo(mix, a, b, start, count);
+						t++;
+					} else {
+						add(mix, a, start, count);
+					}
+				}
+
+				if (look) peak = loudest(mix, count, peak);
+
+				// once it's too loud it's written again anyway
+				if (!look || peak <= CEILING) {
+					write(out, start * channels + channel, mix, count, gain);
+				}
+			}
 		}
-	}
+
+		return peak;
+	};
+
+	const peak = mixDown(1, true);
+	if (peak > CEILING) mixDown(CEILING / peak, false);
 
 	return file;
 };

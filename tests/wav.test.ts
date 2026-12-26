@@ -76,3 +76,50 @@ test("turns a loud mix down to the ceiling instead of clipping it", () => {
 test("a song with no tracks is silence", () => {
 	assert.deepEqual(samples(encodeWav([], 2, 44100)), [0, 0, 0, 0]);
 });
+
+// the plain way to do it, one sample at a time
+const slowly = (
+	tracks: ReturnType<typeof track>[],
+	frames: number
+): number[] => {
+	const sum = (channel: 0 | 1, i: number) =>
+		tracks.reduce((total, track) => total + (track[channel][i] ?? 0), 0);
+
+	let peak = 0;
+	for (let i = 0; i < frames; i++) {
+		peak = Math.max(peak, Math.abs(sum(0, i)), Math.abs(sum(1, i)));
+	}
+	const gain = peak > CEILING ? CEILING / peak : 1;
+
+	const out: number[] = [];
+	for (let i = 0; i < frames; i++) {
+		for (const channel of [0, 1] as const) {
+			const value = Math.max(-1, Math.min(1, sum(channel, i) * gain));
+			// + 0 so there's no -0
+			out.push(Math.round(value < 0 ? value * 0x8000 : value * 0x7fff) + 0);
+		}
+	}
+	return out;
+};
+
+test("a song longer than a block comes out the same as one sample at a time", () => {
+	const wave = (length: number, level: number, speed: number) =>
+		Array.from({ length }, (_, i) => level * Math.sin(i * speed));
+
+	// quiet and too loud, around the edges of a block, and a track that ends
+	// before the song does
+	for (const level of [0.2, 0.9]) {
+		for (const frames of [1023, 1024, 1025, 5000]) {
+			const tracks = [
+				track(wave(frames, level, 0.031), wave(frames, level, 0.047)),
+				track(wave(frames, level, 0.13), wave(frames, level, 0.0071)),
+				track(wave(700, level, 0.3), wave(700, level, 0.21)),
+			];
+
+			assert.deepEqual(
+				samples(encodeWav(tracks, frames, 48000)),
+				slowly(tracks, frames)
+			);
+		}
+	}
+});
