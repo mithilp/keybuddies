@@ -95,7 +95,8 @@ export const IconButton = ({
 				variants.ghost,
 				"aria-pressed:bg-ink aria-pressed:text-surface",
 				"disabled:text-ink/60 disabled:cursor-not-allowed aria-pressed:disabled:text-surface/60",
-				big && "min-w-12 min-h-12 pointer-coarse:min-w-12 pointer-coarse:min-h-12",
+				big &&
+					"min-w-12 min-h-12 pointer-coarse:min-w-12 pointer-coarse:min-h-12",
 				className
 			)}
 			{...props}

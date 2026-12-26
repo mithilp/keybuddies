@@ -19,4 +19,5 @@ export const live = "bg-ink text-surface";
 // Button, IconButton and the inputs have the same classes behind disabled:
 // and aria-disabled:. A native disabled button doesn't respond on its own,
 // anything else also needs pointer-events-none.
-export const disabled = "text-ink/60 border-ink/40 shadow-none cursor-not-allowed";
+export const disabled =
+	"text-ink/60 border-ink/40 shadow-none cursor-not-allowed";

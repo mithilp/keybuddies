@@ -12,7 +12,8 @@ export const toWav = (song: Song) => {
 	const frames = Math.round(song.duration * context.sampleRate);
 
 	const tracks = song.tracks.map(
-		({ buffer }) => [buffer.getChannelData(0), buffer.getChannelData(1)] as const
+		({ buffer }) =>
+			[buffer.getChannelData(0), buffer.getChannelData(1)] as const
 	);
 
 	return new Blob([encodeWav(tracks, frames, context.sampleRate)], {

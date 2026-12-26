@@ -5,7 +5,13 @@ import type { Clip, Item } from "../src/utils/types.ts";
 
 const loop: Item = { type: "loop", name: "Beat", id: "beat" };
 const sound: Item = { type: "sound", name: "Tune", id: "tune", bars: 2 };
-const clip: Clip = { type: "loop", name: "Beat", id: "beat", start: 0, bars: 2 };
+const clip: Clip = {
+	type: "loop",
+	name: "Beat",
+	id: "beat",
+	start: 0,
+	bars: 2,
+};
 
 const bar = { track: "a", bar: 3, clip: null };
 const onClip = { track: "a", bar: 0, clip };
